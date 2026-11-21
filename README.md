@@ -1,61 +1,90 @@
-# EMCAD-B0 on Kvasir-SEG
+# EMCAD-B0 
 
-This repository is a local adaptation of the [EMCAD authors' code](https://github.com/SLDGroup/EMCAD) at commit `26c9c31`. It contains the Kvasir-SEG preparation and training changes used for a five-seed PVTv2-B0 experiment. It is not the unmodified official repository. The training script is the saved version from the completed experiment; the working copy used afterward was changed to a constant-rate setup.
+Monotonic and Adaptive RxT for polyp segmentation. Both methods fit EMCAD-B0 on Kvasir-SEG and select checkpoints with the same 100-view validation panel. Evaluation uses held-out Kvasir-SEG and external CVC-ClinicDB frames under Clean, R2T, R5T, and R10T.
 
-## Experiment setup
+## Methods
 
-| Item | Setting |
+| Method | Sampling rule |
 | --- | --- |
-| Model | ImageNet-pretrained PVTv2-B0 encoder with EMCAD decoder; encoder and decoder trained together |
-| Dataset | Kvasir-SEG, using the authors' fixed 800 train / 100 validation / 100 test lists |
-| Input | 352 × 352, with training scales 0.75, 1.0, and 1.25 |
-| Training | 200 epochs; batch size 16; AdamW; weight decay 0.0001; gradient clipping 0.5 |
-| Learning rate | 0.0005 initially; `CosineAnnealingLR` over 200 epochs, minimum 0.000001 |
-| Runs | Five training seeds: 2222–2226, on the same data split |
-| Selection | Best checkpoint selected by validation Dice; test evaluated once after each run |
-| Tracking | Weights & Biases project `EMCAD-polyp`, plus local text logs |
+| Monotonic RxT | Start with clean views and decrease the Clean probability on a quadratic schedule over 200 epochs. Split the corruption probability equally between R2T and R5T. |
+| Adaptive RxT | Start with equal probabilities for 10 epochs. Use relative loss improvement across two five-epoch windows to update the next epoch’s probabilities, with a 0.10 floor per condition. |
 
-The learning-rate schedule above matches the **completed five-run experiment** recorded below. `run_kvasir.sh` passes 0.0005 explicitly; the standalone training script has a 0.0001 default when called without that flag. The [EMCAD paper](https://openaccess.thecvf.com/content/CVPR2024/html/Rahman_EMCAD_Efficient_Multi-scale_Convolutional_Attention_Decoding_for_Medical_Image_Segmentation_CVPR_2024_paper.html) states a learning rate of 0.0001 and does not specify this schedule. These results should therefore be described as a run of this configuration, not an exact replication of every paper setting.
+Each seed uses one view per training source per epoch, for 800 views. The five model seeds are 2222–2226. Validation uses one fixed view for each of 100 held-out sources and selects checkpoints by mean Dice across those views.
 
-## Completed run results
+## Repository layout
 
-These are test-set metrics at the checkpoint with the best validation Dice, recorded on 28 October 2026. They are from the completed reference experiment; **this local checkout has not been trained**. The five text logs are in `logs/`.
+| Path | Purpose |
+| --- | --- |
+| `prepare_rxt_val100.py`, `rxt/` | RxT generation for Kvasir-SEG and CVC-ClinicDB |
+| `train_polyp_monotonic.py` | Monotonic RxT schedule and training entry point |
+| `train_polyp_adaptive.py` | Adaptive RxT feedback sampler and training entry point |
+| `test_polyp_val100.py` | CVC-ClinicDB inference on the five selected checkpoints |
+| `utils/` | Shared data loading, training, and scoring for both methods |
 
-| Run | Seed | Test Dice | Test IoU |
-| ---: | ---: | ---: | ---: |
-| 1 | 2222 | 0.9208 | 0.8685 |
-| 2 | 2223 | 0.9110 | 0.8598 |
-| 3 | 2224 | 0.9137 | 0.8632 |
-| 4 | 2225 | 0.9120 | 0.8591 |
-| 5 | 2226 | 0.9236 | 0.8718 |
-| **Mean ± sample SD** | | **0.9162 ± 0.0056** | **0.8645 ± 0.0055** |
+## Inputs
 
-The table rounds each run to four decimals; the mean and sample standard deviation were calculated from the unrounded W&B summaries. No local checkpoints or Python environment are included.
+Point `--emcad-source` to the EMCAD source directory containing `lib/networks.py`. Use `--emcad-source .` when running inside a checkout that already has that library. The original ImageNet PVT-v2 B0 checkpoint is required for training. The experiment environment used Python 3.10, PyTorch 2.7.1 with CUDA 12.6, torchvision 0.22.1, timm 0.6.12, and Albumentations 1.1.0, with NumPy, OpenCV, Pillow, and W&B. RxT generation uses the Jaspers operators, Wand, and ImageMagick. [Official EMCAD implementation and license](https://github.com/SLDGroup/EMCAD) · [Jaspers corruption operators](https://github.com/BONS-AI-VCA-AMC/Robustness/tree/df4f98ec3ec2b38ce7449921e9e81bcb934407fe)
 
-## Local contents and preparation
+Place the data outside this repository.
 
-`data/polyp/source/kvasir-seg.zip` contains the source dataset. `data/polyp/author_lists/` has the three split lists, and `data/polyp/target/Kvasir/` contains local links to the extracted image/mask pairs. The pretrained B0 encoder weights are in `pretrained_pth/pvt/pvt_v2_b0.pth`. Run `python prepare_kvasir.py` to validate and regenerate the local split links if needed.
+```text
+data/polyp/
+├── author_lists/
+│   ├── train_list_kvasir.txt
+│   ├── val_list_kvasir.txt
+│   └── test_list_kvasir.txt
+├── source/Kvasir-SEG/{images,masks}/
+├── Kvasir_SEG_EMCAD_Split_R2T_R5T/
+│   └── {R2T,R5T,R10T}/v{1..5}/{images,masks}/
+└── CVC - CLinicDB_SEG_EMCAD/
+    ├── Clean/test/{images,masks}/
+    ├── Augmented/{R2T,R5T,R10T}/v{1..5}/{images,masks}/
+    ├── test_manifest.csv
+    └── robustness_manifest.csv
+```
 
-The runner expects a Python 3.10 environment at `.venv/`. To create one with `uv` on a machine with a compatible CUDA setup:
+Kvasir clean pairs use `<source_id>.jpg`. Each corrupted pair uses `<source_id>__v01.png` through `<source_id>__v05.png`. Use the original 800/100/100 source lists for the Val100 split. When the five saved split CSVs are available under `Kvasir_SEG_EMCAD_Split_R2T_R5T/tracking/rxt_rebuild_20261118/`, the trainer checks their validation and test IDs against those lists.
+
+### Generate views
+
+Use a fresh data root for generation. The CVC source ZIP contains `metadata.csv` with `frame_id`, `sequence_id`, `png_image_path`, and `png_mask_path`.
 
 ```bash
-uv venv --python 3.10 .venv
-uv pip install --python .venv/bin/python 'torch==2.7.1' 'torchvision==0.22.1' --index-url https://download.pytorch.org/whl/cu126
-uv pip install --python .venv/bin/python -r requirements-polyp.txt
+python prepare_rxt_val100.py kvasir --archive /data/kvasir-seg.zip \
+  --data-root /data/polyp --corruption-source /src/Robustness
+
+python prepare_rxt_val100.py clinicdb --archive /data/clinicdb.zip \
+  --data-root /data/polyp --corruption-source /src/Robustness
 ```
 
-After setting up Weights & Biases locally, `./run_kvasir.sh` starts five sequential runs with the configuration above. It was **not** run while preparing this local copy.
+### Train and evaluate
 
-## Attribution
+Run from the repository root. Each script trains seeds 2222–2226 and evaluates its selected checkpoints on the held-out Kvasir-SEG views.
 
-EMCAD was developed by Md Mostafijur Rahman, Mustafa Munir, and Radu Marculescu. See the [original repository](https://github.com/SLDGroup/EMCAD) and [paper](https://openaccess.thecvf.com/content/CVPR2024/html/Rahman_EMCAD_Efficient_Multi-scale_Convolutional_Attention_Decoding_for_Medical_Image_Segmentation_CVPR_2024_paper.html). This adaptation retains the original `LICENSE`.
+```bash
+python train_polyp_monotonic.py --data-root /data/polyp \
+  --emcad-source . --encoder-weights /weights/pvt_v2_b0.pth \
+  --output /runs/monotonic-rxt --wandb-mode online
 
-```bibtex
-@inproceedings{rahman2024emcad,
-  title={EMCAD: Efficient Multi-scale Convolutional Attention Decoding for Medical Image Segmentation},
-  author={Rahman, Md Mostafijur and Munir, Mustafa and Marculescu, Radu},
-  booktitle={Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition},
-  pages={11769--11779},
-  year={2024}
-}
+python train_polyp_adaptive.py --data-root /data/polyp \
+  --emcad-source . --encoder-weights /weights/pvt_v2_b0.pth \
+  --output /runs/adaptive-rxt --wandb-mode online
 ```
+
+Run CVC-ClinicDB evaluation for each training output. For Adaptive RxT, use `/runs/adaptive-rxt` in both output paths.
+
+```bash
+python test_polyp_val100.py \
+  --clinicdb-root '/data/polyp/CVC - CLinicDB_SEG_EMCAD' \
+  --emcad-source . --training-results /runs/monotonic-rxt \
+  --output /runs/monotonic-rxt/cvc-clinicdb
+```
+
+Training writes metrics, checkpoints, and Kvasir test predictions to the chosen output directory. CVC inference writes per-image Dice, per-seed scores, across-seed summaries, and prediction masks to its output directory. Use W&B’s normal account authentication for online tracking.
+
+## References
+
+- Rahman, Munir, and Marculescu. *EMCAD: Efficient Multi-scale Convolutional Attention Decoding for Medical Image Segmentation*. CVPR 2024. [Paper](https://openaccess.thecvf.com/content/CVPR2024/html/Rahman_EMCAD_Efficient_Multi-scale_Convolutional_Attention_Decoding_for_Medical_Image_Segmentation_CVPR_2024_paper.html)
+- Jaspers et al. *Robustness evaluation of deep neural networks for endoscopic image analysis*. Medical Image Analysis, 2024. [Paper](https://doi.org/10.1016/j.media.2024.103157)
+- Hou, Zhang, and Zhou. *When to Learn What: Model-Adaptive Data Augmentation Curriculum*. ICCV 2023. [Paper](https://openaccess.thecvf.com/content/ICCV2023/html/Hou_When_to_Learn_What_Model-Adaptive_Data_Augmentation_Curriculum_ICCV_2023_paper.html)
+- Graves et al. *Automated Curriculum Learning for Neural Networks*. ICML 2017. [Paper](https://proceedings.mlr.press/v70/graves17a.html)
