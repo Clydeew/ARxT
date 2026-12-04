@@ -1,4 +1,4 @@
-# EMCAD-B0 
+# ARxT(Adaptive RxT)
 
 Monotonic and Adaptive RxT for polyp segmentation. Both methods fit EMCAD-B0 on Kvasir-SEG and select checkpoints with the same 100-view validation panel. Evaluation uses held-out Kvasir-SEG and external CVC-ClinicDB frames under Clean, R2T, R5T, and R10T.
 
